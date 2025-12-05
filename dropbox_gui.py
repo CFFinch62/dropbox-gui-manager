@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Dropbox GUI Manager - Enhanced Edition
-A comprehensive GUI for managing Dropbox with folder size display and search
+A comprehensive GUI for managing Dropbox CLI with folder size display and search
 
 Author: Chuck Finch
 Company: Fragillidae Software
@@ -35,7 +35,6 @@ import os
 import sys
 import socket
 from contextlib import closing
-from posixpath import relpath
 import subprocess
 import time
 import threading
@@ -406,7 +405,7 @@ class DropboxGUIEnhanced:
             with closing(DropboxCommand()) as dc:
                 try:
                     paths = dc.get_ignore_set()['ignore_set']
-                    exclusions = sorted([relpath(p) for p in paths])
+                    exclusions = sorted([os.path.relpath(p, self.dropbox_path) for p in paths])
                     
                     for path in exclusions:
                         self.excluded_listbox.insert(tk.END, path)
@@ -442,6 +441,22 @@ class DropboxGUIEnhanced:
             pass
         return False
 
+    def get_file_status(self, path):
+        """Get sync status for a file or folder from Dropbox daemon"""
+        try:
+            with closing(DropboxCommand(timeout=2)) as dc:
+                try:
+                    result = dc.icon_overlay_file_status(path=path)
+                    if 'status' in result and result['status']:
+                        # Capitalize first letter of status
+                        status = result['status'][0]
+                        return status.capitalize()
+                except DropboxCommand.CommandError:
+                    pass
+        except DropboxCommand.CouldntConnectError:
+            pass
+        return None
+
     def load_directory(self, path=None):
         """Load directory tree"""
         if path is None:
@@ -468,7 +483,12 @@ class DropboxGUIEnhanced:
                 full_path = os.path.join(path, item)
                 
                 # Check if excluded
-                status = "Excluded" if self.is_excluded(full_path) else "Syncing"
+                if self.is_excluded(full_path):
+                    status = "Excluded"
+                else:
+                    # Get real sync status from Dropbox
+                    sync_status = self.get_file_status(full_path)
+                    status = sync_status if sync_status else "Unknown"
                 
                 # Get size if cached
                 size = self.get_folder_size(full_path)
@@ -567,7 +587,7 @@ class DropboxGUIEnhanced:
                 try:
                     result = dc.ignore_set_add(paths=paths_to_exclude)
                     if result.get("ignored"):
-                        excluded_items = [relpath(p) for p in result["ignored"]]
+                        excluded_items = [os.path.relpath(p, self.dropbox_path) for p in result["ignored"]]
                         messagebox.showinfo("Success", 
                                           f"Excluded {len(excluded_items)} folder(s)")
                         self.load_exclusions()
@@ -606,12 +626,31 @@ class DropboxGUIEnhanced:
             with closing(DropboxCommand(timeout=None)) as dc:
                 try:
                     result = dc.ignore_set_remove(paths=paths_to_include)
-                    if result.get("removed"):
-                        included_items = [relpath(p) for p in result["removed"]]
-                        messagebox.showinfo("Success", 
-                                          f"Included {len(included_items)} folder(s)")
+                    removed = result.get("removed", [])
+                    unrecognized = result.get("unrecognized", [])
+                    
+                    if removed:
+                        included_items = [os.path.relpath(p, self.dropbox_path) for p in removed]
+                        msg = f"Included {len(included_items)} folder(s)"
+                        
+                        if unrecognized:
+                            unrecognized_items = [os.path.relpath(p, self.dropbox_path) for p in unrecognized]
+                            msg += f"\n\nNote: {len(unrecognized_items)} folder(s) were not in the exclusion list:"
+                            msg += "\n" + "\n".join(unrecognized_items[:5])
+                            if len(unrecognized_items) > 5:
+                                msg += f"\n... and {len(unrecognized_items) - 5} more"
+                        
+                        messagebox.showinfo("Success", msg)
                         self.load_exclusions()
                         self.load_directory()  # Refresh to show new status
+                        
+                    elif unrecognized:
+                        unrecognized_items = [os.path.relpath(p, self.dropbox_path) for p in unrecognized]
+                        msg = f"No folders were included.\n\nThe following {len(unrecognized_items)} folder(s) were not in the exclusion list:"
+                        msg += "\n" + "\n".join(unrecognized_items[:10])
+                        if len(unrecognized_items) > 10:
+                            msg += f"\n... and {len(unrecognized_items) - 10} more"
+                        messagebox.showinfo("Info", msg)
                     else:
                         messagebox.showwarning("Warning", "No folders were included")
                         
@@ -649,11 +688,33 @@ class DropboxGUIEnhanced:
             with closing(DropboxCommand(timeout=None)) as dc:
                 try:
                     result = dc.ignore_set_remove(paths=paths_to_include)
-                    if result.get("removed"):
-                        messagebox.showinfo("Success", 
-                                          f"Removed {len(result['removed'])} exclusion(s)")
+                    removed = result.get("removed", [])
+                    unrecognized = result.get("unrecognized", [])
+                    
+                    if removed:
+                        removed_items = [os.path.relpath(p, self.dropbox_path) for p in removed]
+                        msg = f"Removed {len(removed_items)} exclusion(s)"
+                        
+                        if unrecognized:
+                            unrecognized_items = [os.path.relpath(p, self.dropbox_path) for p in unrecognized]
+                            msg += f"\n\nNote: {len(unrecognized_items)} folder(s) were not in the exclusion list:"
+                            msg += "\n" + "\n".join(unrecognized_items[:5])
+                            if len(unrecognized_items) > 5:
+                                msg += f"\n... and {len(unrecognized_items) - 5} more"
+                        
+                        messagebox.showinfo("Success", msg)
                         self.load_exclusions()
                         self.load_directory()
+                        
+                    elif unrecognized:
+                        unrecognized_items = [os.path.relpath(p, self.dropbox_path) for p in unrecognized]
+                        msg = f"No exclusions were removed.\n\nThe following {len(unrecognized_items)} folder(s) were not in the exclusion list:"
+                        msg += "\n" + "\n".join(unrecognized_items[:10])
+                        if len(unrecognized_items) > 10:
+                            msg += f"\n... and {len(unrecognized_items) - 10} more"
+                        messagebox.showinfo("Info", msg)
+                    else:
+                        messagebox.showwarning("Warning", "No exclusions were removed")
                         
                 except DropboxCommand.CommandError as e:
                     messagebox.showerror("Error", f"Error: {e}")
